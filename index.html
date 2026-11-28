@@ -1,0 +1,124 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Desk Posture Corrector</title>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/pose@0.5.1675469404/pose.js"></script>
+<style>
+:root{--bg:#0f172a;--card:#1e293b;--tx:#e2e8f0;--ok:#10b981;--bad:#ef4444;--ac:#14b8a6}
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,sans-serif;background:var(--bg);color:var(--tx)}
+header{padding:14px 24px;background:var(--card);display:flex;justify-content:space-between;align-items:center}
+h1{font-size:20px;margin:0}main{display:grid;grid-template-columns:2fr 1fr;gap:16px;padding:16px;max-width:1200px;margin:auto}
+@media(max-width:850px){main{grid-template-columns:1fr}}
+.card{background:var(--card);border-radius:12px;padding:14px}
+.vid{position:relative}video,canvas#out{width:100%;border-radius:10px;background:#000;display:block}
+canvas#out{position:absolute;inset:0;height:100%}
+#badge{font-size:26px;font-weight:700;margin:6px 0}.ok{color:var(--ok)}.bad{color:var(--bad)}
+button,select{background:var(--ac);color:#04211e;border:0;padding:8px 14px;border-radius:8px;font-weight:600;cursor:pointer;margin:3px 3px 3px 0}
+button.sec{background:#334155;color:var(--tx)}.bar{height:10px;background:#334155;border-radius:5px;overflow:hidden;margin:4px 0 10px}
+.bar i{display:block;height:100%;background:var(--ac);width:0}#tl{width:100%;height:60px;display:block}
+small{color:#94a3b8}#alert{display:none;background:var(--bad);padding:10px;border-radius:8px;margin-top:8px;font-weight:600}
+</style></head><body>
+<header><h1>🪑 Desk Posture Corrector</h1><small>Deep-learning posture monitor · video never leaves your browser, only 6 numbers go to the server</small></header>
+<main><section class="card"><div class="vid"><video id="v" autoplay playsinline muted></video><canvas id="out"></canvas></div>
+<button id="start">▶ Start camera</button><button class="sec" id="mute">🔔 Alerts: on</button>
+<div id="alert">⚠ Bad posture for a while — sit up, relax shoulders, screen at eye level.</div></section>
+<aside><div class="card"><small>Current posture</small><div id="badge">—</div><small>Confidence</small>
+<div class="bar"><i id="conf"></i></div><small>Posture score (session)</small><div id="score" style="font-size:28px;font-weight:700">0%</div>
+<canvas id="tl" width="300" height="60"></canvas><small>Timeline: green = good, red = bad</small></div>
+<div class="card" style="margin-top:16px"><b>Train on your own posture</b><br><small>Pick a label, hold that posture, record. Download the CSV and retrain on your laptop.</small><br>
+<select id="lab"><option value="0">Good posture</option><option value="1">Forward head</option><option value="2">Slouching</option><option value="3">Leaning sideways</option></select>
+<button id="rec" class="sec">⏺ Record 60 samples</button><button id="rt" class="sec">⬇ Download samples CSV</button><div id="msg"><small></small></div></div>
+<div class="card" style="margin-top:16px"><b>Break reminder</b><div id="brk"><small>Stretch break in 30:00</small></div></div></aside></main>
+<script>
+const $=id=>document.getElementById(id),v=$('v'),cv=$('out'),cx=cv.getContext('2d'),tl=$('tl').getContext('2d');
+let samples=[],feats=null,hist=[],badSince=null,alertsOn=true,recLeft=0,recLabel=0,lastBreak=Date.now();
+const ang=(a,b)=>Math.atan2(b.y-a.y,b.x-a.x)*180/Math.PI,mid=(a,b)=>({x:(a.x+b.x)/2,y:(a.y+b.y)/2,z:(a.z+b.z)/2});
+const flat=a=>{a=Math.abs(a);return a>90?180-a:a};
+function features(L){const n=L[0],le=L[7],re=L[8],ls=L[11],rs=L[12];if([n,le,re,ls,rs].some(p=>(p.visibility??1)<.4))return null;
+const sw=Math.max(Math.hypot(ls.x-rs.x,ls.y-rs.y),.08),e=mid(le,re),s=mid(ls,rs);
+return [Math.abs(Math.atan2(e.x-s.x,s.y-e.y)*180/Math.PI),flat(ang(rs,ls)),Math.abs(n.x-s.x)/sw,flat(ang(re,le)),(s.y-n.y)/sw,(s.z-e.z)/sw]}
+const pose=new Pose({locateFile:f=>`https://cdn.jsdelivr.net/npm/@mediapipe/pose@0.5.1675469404/${f}`});
+pose.setOptions({modelComplexity:1,smoothLandmarks:true,minDetectionConfidence:.5,minTrackingConfidence:.5});
+pose.onResults(r=>{cv.width=v.videoWidth;cv.height=v.videoHeight;cx.clearRect(0,0,cv.width,cv.height);
+if(!r.poseLandmarks){feats=null;return}const L=r.poseLandmarks;cx.fillStyle=cx.strokeStyle='#14b8a6';cx.lineWidth=3;
+[[11,12],[0,7],[0,8],[7,11],[8,12]].forEach(([a,b])=>{cx.beginPath();cx.moveTo(L[a].x*cv.width,L[a].y*cv.height);cx.lineTo(L[b].x*cv.width,L[b].y*cv.height);cx.stroke()});
+[0,7,8,11,12].forEach(i=>{cx.beginPath();cx.arc(L[i].x*cv.width,L[i].y*cv.height,5,0,7);cx.fill()});feats=features(L)});
+$('start').onclick=async()=>{try{v.srcObject=await navigator.mediaDevices.getUserMedia({video:{width:640,height:480}});await v.play();
+$('start').disabled=true;(async function loop(){await pose.send({image:v});requestAnimationFrame(loop)})();setInterval(tick,300)}catch(e){alert('Camera blocked: '+e.message)}};
+const beep=()=>{try{const a=new AudioContext(),o=a.createOscillator();o.connect(a.destination);o.frequency.value=660;o.start();o.stop(a.currentTime+.25)}catch(e){}};
+const post=(u,b)=>fetch(u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b||{})}).then(r=>r.json());
+async function tick(){if(!feats)return;
+if(recLeft>0){recLeft--;samples.push([...feats,recLabel]);
+$('msg').innerHTML=recLeft?`<small>Recording… ${recLeft} left</small>`:'<small>Done. Record other labels or download the CSV.</small>'}
+const r=await post('/api/predict',{features:feats}),good=r.cls===0;
+$('badge').textContent=r.label;$('badge').className=good?'ok':'bad';$('conf').style.width=(r.confidence*100)+'%';
+hist.push(good?1:0);if(hist.length>300)hist.shift();$('score').textContent=Math.round(100*hist.reduce((a,b)=>a+b,0)/hist.length)+'%';
+tl.clearRect(0,0,300,60);hist.forEach((g,i)=>{tl.fillStyle=g?'#10b981':'#ef4444';tl.fillRect(i,0,1,60)});
+if(!good){badSince??=Date.now();if(Date.now()-badSince>10000){$('alert').style.display='block';if(alertsOn)beep()}}else{badSince=null;$('alert').style.display='none'}
+const left=Math.max(0,1800-Math.floor((Date.now()-lastBreak)/1000));$('brk').innerHTML=`<small>Stretch break in ${Math.floor(left/60)}:${String(left%60).padStart(2,'0')}</small>`;
+if(!left){lastBreak=Date.now();alert('Break time! Stand up and stretch your neck and shoulders for 2 minutes.')}}
+fetch('/api/predict').then(r=>r.json()).then(c=>{$('lab').innerHTML=c.classes.map((n,i)=>`<option value="${i}">${n}</option>`).join('')});
+$('mute').onclick=()=>{alertsOn=!alertsOn;$('mute').textContent='🔔 Alerts: '+(alertsOn?'on':'off')};
+$('rec').onclick=()=>{recLabel=+$('lab').value;recLeft=60};
+$('rt').onclick=()=>{if(!samples.length){$('msg').innerHTML='<small>No samples yet. Record first.</small>';return}
+const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([samples.map(r=>r.join(',')).join('\n')],{type:'text/csv'}));a.download='samples.csv';a.click();
+$('msg').innerHTML=`<small>${samples.length} samples saved to samples.csv. Put it in data/ and run train.py.</small>`};
+</script>
+<style>
+:root{--bg:#0f172a;--card:#1e293b;--tx:#e2e8f0;--ok:#10b981;--bad:#ef4444;--ac:#14b8a6}
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,sans-serif;background:var(--bg);color:var(--tx)}
+header{padding:14px 24px;background:var(--card);display:flex;justify-content:space-between;align-items:center}
+h1{font-size:20px;margin:0}main{display:grid;grid-template-columns:2fr 1fr;gap:16px;padding:16px;max-width:1200px;margin:auto}
+@media(max-width:850px){main{grid-template-columns:1fr}}
+.card{background:var(--card);border-radius:12px;padding:14px}
+.vid{position:relative}video,canvas#out{width:100%;border-radius:10px;background:#000;display:block}
+canvas#out{position:absolute;inset:0;height:100%}
+#badge{font-size:26px;font-weight:700;margin:6px 0}.ok{color:var(--ok)}.bad{color:var(--bad)}
+button,select{background:var(--ac);color:#04211e;border:0;padding:8px 14px;border-radius:8px;font-weight:600;cursor:pointer;margin:3px 3px 3px 0}
+button.sec{background:#334155;color:var(--tx)}.bar{height:10px;background:#334155;border-radius:5px;overflow:hidden;margin:4px 0 10px}
+.bar i{display:block;height:100%;background:var(--ac);width:0}#tl{width:100%;height:60px;display:block}
+small{color:#94a3b8}#alert{display:none;background:var(--bad);padding:10px;border-radius:8px;margin-top:8px;font-weight:600}
+</style></head><body>
+<header><h1>🪑 Desk Posture Corrector</h1><small>Deep-learning posture monitor · video never leaves your browser, only 6 numbers go to the server</small></header>
+<main><section class="card"><div class="vid"><video id="v" autoplay playsinline muted></video><canvas id="out"></canvas></div>
+<button id="start">▶ Start camera</button><button class="sec" id="mute">🔔 Alerts: on</button>
+<div id="alert">⚠ Bad posture for a while — sit up, relax shoulders, screen at eye level.</div></section>
+<aside><div class="card"><small>Current posture</small><div id="badge">—</div><small>Confidence</small>
+<div class="bar"><i id="conf"></i></div><small>Posture score (session)</small><div id="score" style="font-size:28px;font-weight:700">0%</div>
+<canvas id="tl" width="300" height="60"></canvas><small>Timeline: green = good, red = bad</small></div>
+<div class="card" style="margin-top:16px"><b>Train on your own posture</b><br><small>Pick a label, hold that posture, record. Download the CSV and retrain on your laptop.</small><br>
+<select id="lab"><option value="0">Good posture</option><option value="1">Forward head</option><option value="2">Slouching</option><option value="3">Leaning sideways</option></select>
+<button id="rec" class="sec">⏺ Record 60 samples</button><button id="rt" class="sec">⬇ Download samples CSV</button><div id="msg"><small></small></div></div>
+<div class="card" style="margin-top:16px"><b>Break reminder</b><div id="brk"><small>Stretch break in 30:00</small></div></div></aside></main>
+<script>
+const $=id=>document.getElementById(id),v=$('v'),cv=$('out'),cx=cv.getContext('2d'),tl=$('tl').getContext('2d');
+let samples=[],feats=null,hist=[],badSince=null,alertsOn=true,recLeft=0,recLabel=0,lastBreak=Date.now();
+const ang=(a,b)=>Math.atan2(b.y-a.y,b.x-a.x)*180/Math.PI,mid=(a,b)=>({x:(a.x+b.x)/2,y:(a.y+b.y)/2,z:(a.z+b.z)/2});
+const flat=a=>{a=Math.abs(a);return a>90?180-a:a};
+function features(L){const n=L[0],le=L[7],re=L[8],ls=L[11],rs=L[12];if([n,le,re,ls,rs].some(p=>(p.visibility??1)<.4))return null;
+const sw=Math.max(Math.hypot(ls.x-rs.x,ls.y-rs.y),.08),e=mid(le,re),s=mid(ls,rs);
+return [Math.abs(Math.atan2(e.x-s.x,s.y-e.y)*180/Math.PI),flat(ang(rs,ls)),Math.abs(n.x-s.x)/sw,flat(ang(re,le)),(s.y-n.y)/sw,(s.z-e.z)/sw]}
+const pose=new Pose({locateFile:f=>`https://cdn.jsdelivr.net/npm/@mediapipe/pose@0.5.1675469404/${f}`});
+pose.setOptions({modelComplexity:1,smoothLandmarks:true,minDetectionConfidence:.5,minTrackingConfidence:.5});
+pose.onResults(r=>{cv.width=v.videoWidth;cv.height=v.videoHeight;cx.clearRect(0,0,cv.width,cv.height);
+if(!r.poseLandmarks){feats=null;return}const L=r.poseLandmarks;cx.fillStyle=cx.strokeStyle='#14b8a6';cx.lineWidth=3;
+[[11,12],[0,7],[0,8],[7,11],[8,12]].forEach(([a,b])=>{cx.beginPath();cx.moveTo(L[a].x*cv.width,L[a].y*cv.height);cx.lineTo(L[b].x*cv.width,L[b].y*cv.height);cx.stroke()});
+[0,7,8,11,12].forEach(i=>{cx.beginPath();cx.arc(L[i].x*cv.width,L[i].y*cv.height,5,0,7);cx.fill()});feats=features(L)});
+$('start').onclick=async()=>{try{v.srcObject=await navigator.mediaDevices.getUserMedia({video:{width:640,height:480}});await v.play();
+$('start').disabled=true;(async function loop(){await pose.send({image:v});requestAnimationFrame(loop)})();setInterval(tick,300)}catch(e){alert('Camera blocked: '+e.message)}};
+const beep=()=>{try{const a=new AudioContext(),o=a.createOscillator();o.connect(a.destination);o.frequency.value=660;o.start();o.stop(a.currentTime+.25)}catch(e){}};
+const post=(u,b)=>fetch(u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b||{})}).then(r=>r.json());
+async function tick(){if(!feats)return;
+if(recLeft>0){recLeft--;samples.push([...feats,recLabel]);
+$('msg').innerHTML=recLeft?`<small>Recording… ${recLeft} left</small>`:'<small>Done. Record other labels or download the CSV.</small>'}
+const r=await post('/api/predict',{features:feats}),good=r.cls===0;
+$('badge').textContent=r.label;$('badge').className=good?'ok':'bad';$('conf').style.width=(r.confidence*100)+'%';
+hist.push(good?1:0);if(hist.length>300)hist.shift();$('score').textContent=Math.round(100*hist.reduce((a,b)=>a+b,0)/hist.length)+'%';
+tl.clearRect(0,0,300,60);hist.forEach((g,i)=>{tl.fillStyle=g?'#10b981':'#ef4444';tl.fillRect(i,0,1,60)});
+if(!good){badSince??=Date.now();if(Date.now()-badSince>10000){$('alert').style.display='block';if(alertsOn)beep()}}else{badSince=null;$('alert').style.display='none'}
+const left=Math.max(0,1800-Math.floor((Date.now()-lastBreak)/1000));$('brk').innerHTML=`<small>Stretch break in ${Math.floor(left/60)}:${String(left%60).padStart(2,'0')}</small>`;
+if(!left){lastBreak=Date.now();alert('Break time! Stand up and stretch your neck and shoulders for 2 minutes.')}}
+fetch('/api/predict').then(r=>r.json()).then(c=>{$('lab').innerHTML=c.classes.map((n,i)=>`<option value="${i}">${n}</option>`).join('')});
+$('mute').onclick=()=>{alertsOn=!alertsOn;$('mute').textContent='🔔 Alerts: '+(alertsOn?'on':'off')};
+$('rec').onclick=()=>{recLabel=+$('lab').value;recLeft=60};
+$('rt').onclick=async()=>{$('msg').innerHTML='<small>Training…</small>';const r=await post('/api/retrain');
+$('msg').innerHTML=`<small>Retrained. Val acc ${(r.val_acc*100).toFixed(1)}%, real samples ${r.real_samples}</small>`};
+</script></body></html>
